@@ -7,6 +7,8 @@ public class RestaurantMenu {
     private DatabaseManager database;
     private Inventory inventory;
     private Restaurant restaurant;
+    // True while a customer is using the app; customers only see the menu and ordering.
+    private boolean customerMode;
 
     public void start() {
         try {
@@ -18,22 +20,24 @@ public class RestaurantMenu {
         try (Scanner scanner = new Scanner(System.in)) {
             while (true) {
                 System.out.println("\n=== MAIN MENU ===");
-                System.out.println("1. Select Restaurant");
-                System.out.println("2. Exit");
+                System.out.println("1. I'm a Customer (view menu / place order)");
+                System.out.println("2. I'm Staff (manage orders, inventory and menu)");
+                System.out.println("3. Exit");
                 System.out.print("Enter your choice: ");
                 String choice = readLine(scanner);
-                if (choice == null || choice.equals("2") || choice.equals("0")) {
+                if (choice == null || choice.equals("3") || choice.equals("0")) {
                     System.out.println("Thank you. Goodbye!");
                     return;
                 }
-                if (choice.equals("1")) {
+                if (choice.equals("1") || choice.equals("2")) {
+                    customerMode = choice.equals("1");
                     try {
                         selectRestaurant(scanner);
                     } catch (SQLException exception) {
                         System.out.println("Could not load restaurants: " + exception.getMessage());
                     }
                 } else {
-                    System.out.println("Please enter 1 or 2.");
+                    System.out.println("Please enter 1, 2 or 3.");
                 }
             }
         }
@@ -60,13 +64,50 @@ public class RestaurantMenu {
                 }
                 restaurant = restaurants.get(choice - 1);
                 inventory = new Inventory(database, restaurant.getRestaurantId());
-                restaurantMenu(scanner);
+                if (customerMode) {
+                    customerMenu(scanner);
+                } else {
+                    restaurantMenu(scanner);
+                }
             } catch (NumberFormatException exception) {
                 System.out.println("Enter a restaurant number.");
             }
         }
     }
 
+    // The customer's view: only browsing the menu and placing an order.
+    private void customerMenu(Scanner scanner) {
+        while (true) {
+            System.out.println("\n=== Welcome to " + restaurant.getName() + "! ===");
+            System.out.println("1. View Menu");
+            System.out.println("2. Place an Order");
+            System.out.println("0. Back to Restaurants");
+            System.out.print("Enter your choice: ");
+
+            String choice = readLine(scanner);
+            if (choice == null || choice.equals("0")) {
+                return;
+            }
+            try {
+                switch (choice) {
+                case "1":
+                    displayMenu();
+                    break;
+                case "2":
+                    placeOrder(scanner);
+                    break;
+                default:
+                    System.out.println("Please enter 1, 2 or 0.");
+                }
+            } catch (SQLException exception) {
+                System.out.println("Sorry, something went wrong: " + exception.getMessage());
+            } catch (IllegalArgumentException exception) {
+                System.out.println(exception.getMessage());
+            }
+        }
+    }
+
+    // The staff view: every management option.
     private void restaurantMenu(Scanner scanner) {
         while (true) {
             System.out.println("\n=== " + restaurant.getName() + " ===");
@@ -145,7 +186,17 @@ public class RestaurantMenu {
         for (int i = 0; i < items.size(); i++) {
             MenuItems item = items.get(i);
             int stock = inventory.getStock(item);
-            String availability = !item.isAvailable() ? "UNAVAILABLE" : stock == 0 ? "SOLD OUT" : stock + " left";
+            String availability;
+            if (!item.isAvailable()) {
+                availability = "UNAVAILABLE";
+            } else if (stock == 0) {
+                availability = "SOLD OUT";
+            } else if (customerMode) {
+                // Customers don't need to see exact stock counts.
+                availability = "";
+            } else {
+                availability = stock + " left";
+            }
             System.out.printf("%2d. %-20s %-8s $%6.2f  %s%n", i + 1, item.getName(),
                     item.getCategory(), item.getPrice(), availability);
         }
