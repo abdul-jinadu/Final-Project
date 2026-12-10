@@ -66,6 +66,9 @@ public class DatabaseManager {
 
     private void initializeDatabase() throws SQLException {
         try (Connection connection = connect()) {
+            // Rebuilding the status constraint must not change order_items' foreign key.
+            // All foreign keys are checked below before this transaction commits.
+            executeSql(connection, "PRAGMA foreign_keys = OFF");
             connection.setAutoCommit(false);
             try {
                 boolean ordersExist = tableExists(connection, "orders");
@@ -114,6 +117,7 @@ public class DatabaseManager {
                 if (legacy) {
                     migrateOrders(connection);
                 }
+                migratePickupStatus(connection);
                 try (Statement statement = connection.createStatement();
                      ResultSet results = statement.executeQuery("PRAGMA foreign_key_check")) {
                     if (results.next()) {
@@ -133,15 +137,9 @@ public class DatabaseManager {
     }
 
     private void createOrderTables(Connection connection) throws SQLException {
-        executeSql(connection, "CREATE TABLE IF NOT EXISTS orders ("
-                + "order_id INTEGER PRIMARY KEY, restaurant_id INTEGER NOT NULL, "
-                + "customer_name TEXT NOT NULL, subtotal REAL NOT NULL CHECK (subtotal >= 0), "
-                + "tax REAL NOT NULL CHECK (tax >= 0), tip REAL NOT NULL CHECK (tip >= 0), "
-                + "final_total REAL NOT NULL CHECK (final_total >= 0), payment_method TEXT, "
-                + "status TEXT NOT NULL CHECK (status IN ('PENDING', 'PREPARING', 'COMPLETED')), "
-                + "order_date TEXT NOT NULL, "
-                + "receipt_details_available INTEGER NOT NULL DEFAULT 1 CHECK (receipt_details_available IN (0, 1)), "
-                + "FOREIGN KEY (restaurant_id) REFERENCES restaurants(restaurant_id))");
+        if (!tableExists(connection, "orders")) {
+            createOrderTable(connection, "orders");
+        }
         executeSql(connection, "CREATE TABLE IF NOT EXISTS order_items ("
                 + "order_item_id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL, item_id INTEGER, "
                 + "item_name TEXT NOT NULL, category TEXT NOT NULL, "
@@ -149,6 +147,35 @@ public class DatabaseManager {
                 + "item_price REAL NOT NULL CHECK (item_price >= 0), "
                 + "FOREIGN KEY (order_id) REFERENCES orders(order_id), "
                 + "FOREIGN KEY (item_id) REFERENCES menu_items(item_id))");
+    }
+
+    // Table names come only from the constants used during initialization.
+    private void createOrderTable(Connection connection, String tableName) throws SQLException {
+        executeSql(connection, "CREATE TABLE " + tableName + " ("
+                + "order_id INTEGER PRIMARY KEY, restaurant_id INTEGER NOT NULL, "
+                + "customer_name TEXT NOT NULL, subtotal REAL NOT NULL CHECK (subtotal >= 0), "
+                + "tax REAL NOT NULL CHECK (tax >= 0), tip REAL NOT NULL CHECK (tip >= 0), "
+                + "final_total REAL NOT NULL CHECK (final_total >= 0), payment_method TEXT, "
+                + "status TEXT NOT NULL CHECK (status IN ('PENDING', 'PREPARING', 'READY_FOR_PICKUP', 'COMPLETED')), "
+                + "order_date TEXT NOT NULL, "
+                + "receipt_details_available INTEGER NOT NULL DEFAULT 1 CHECK (receipt_details_available IN (0, 1)), "
+                + "FOREIGN KEY (restaurant_id) REFERENCES restaurants(restaurant_id))");
+    }
+
+    private void migratePickupStatus(Connection connection) throws SQLException {
+        try (Statement statement = connection.createStatement();
+             ResultSet results = statement.executeQuery(
+                     "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'orders'")) {
+            if (results.next() && results.getString("sql").contains("'READY_FOR_PICKUP'")) {
+                return;
+            }
+        }
+        createOrderTable(connection, "orders_with_pickup");
+        String columns = "order_id, restaurant_id, customer_name, subtotal, tax, tip, final_total, "
+                + "payment_method, status, order_date, receipt_details_available";
+        executeSql(connection, "INSERT INTO orders_with_pickup (" + columns + ") SELECT " + columns + " FROM orders");
+        executeSql(connection, "DROP TABLE orders");
+        executeSql(connection, "ALTER TABLE orders_with_pickup RENAME TO orders");
     }
 
     private void migrateOrders(Connection connection) throws SQLException {
@@ -464,13 +491,39 @@ public class DatabaseManager {
         return matching;
     }
 
+    public Order.Status getOrderStatus(int restaurantId, int orderId) throws SQLException {
+        try (Connection connection = connect();
+             PreparedStatement statement = connection.prepareStatement(
+                     "SELECT status FROM orders WHERE order_id = ? AND restaurant_id = ?")) {
+            statement.setInt(1, orderId);
+            statement.setInt(2, restaurantId);
+            try (ResultSet results = statement.executeQuery()) {
+                return results.next() ? Order.Status.valueOf(results.getString("status")) : null;
+            }
+        }
+    }
+
+    public boolean markPickedUp(int restaurantId, int orderId) throws SQLException {
+        try (Connection connection = connect();
+             PreparedStatement statement = connection.prepareStatement(
+                     "UPDATE orders SET status = 'COMPLETED' "
+                     + "WHERE order_id = ? AND restaurant_id = ? AND status = 'READY_FOR_PICKUP'")) {
+            statement.setInt(1, orderId);
+            statement.setInt(2, restaurantId);
+            return statement.executeUpdate() == 1;
+        }
+    }
+
     public boolean updateStatus(int restaurantId, int orderId, Order.Status status) throws SQLException {
         if (status == null) {
             throw new IllegalArgumentException("Choose an order status.");
         }
+        if (status == Order.Status.COMPLETED) {
+            return markPickedUp(restaurantId, orderId);
+        }
         try (Connection connection = connect();
              PreparedStatement statement = connection.prepareStatement(
-                     "UPDATE orders SET status = ? WHERE order_id = ? AND restaurant_id = ?")) {
+                     "UPDATE orders SET status = ? WHERE order_id = ? AND restaurant_id = ? AND status <> 'COMPLETED'")) {
             statement.setString(1, status.name());
             statement.setInt(2, orderId);
             statement.setInt(3, restaurantId);

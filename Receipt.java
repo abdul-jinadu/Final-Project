@@ -91,6 +91,7 @@ public class Receipt {
         }
 
         System.out.println("Status: " + order.getStatus());
+        System.out.println("Keep your order number to check its status.");
         System.out.println(LINE);
         System.out.println("     Thank you for dining with us!");
         System.out.println(LINE);

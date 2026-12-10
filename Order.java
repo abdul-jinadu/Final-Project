@@ -4,7 +4,20 @@ import java.util.List;
 
 public class Order {
     public enum Status {
-        PENDING, PREPARING, COMPLETED
+        PENDING("Pending"), PREPARING("Preparing"),
+        READY_FOR_PICKUP("Ready for Pickup (Waiting to Be Picked Up)"),
+        COMPLETED("Completed (Picked Up)");
+
+        private final String label;
+
+        Status(String label) {
+            this.label = label;
+        }
+
+        @Override
+        public String toString() {
+            return label;
+        }
     }
 
     private final List<LineItem> items = new ArrayList<>();

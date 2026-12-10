@@ -7,7 +7,7 @@ public class RestaurantMenu {
     private DatabaseManager database;
     private Inventory inventory;
     private Restaurant restaurant;
-    // True while a customer is using the app; customers only see the menu and ordering.
+    // True while a customer is using the app.
     private boolean customerMode;
 
     public void start() {
@@ -20,7 +20,7 @@ public class RestaurantMenu {
         try (Scanner scanner = new Scanner(System.in)) {
             while (true) {
                 System.out.println("\n=== MAIN MENU ===");
-                System.out.println("1. I'm a Customer (view menu / place order)");
+                System.out.println("1. I'm a Customer (view menu / place order / order status)");
                 System.out.println("2. I'm Staff (manage orders, inventory and menu)");
                 System.out.println("3. Exit");
                 System.out.print("Enter your choice: ");
@@ -75,12 +75,13 @@ public class RestaurantMenu {
         }
     }
 
-    // The customer's view: only browsing the menu and placing an order.
+    // The customer's view: browsing, ordering and checking their own order number.
     private void customerMenu(Scanner scanner) {
         while (true) {
             System.out.println("\n=== Welcome to " + restaurant.getName() + "! ===");
             System.out.println("1. View Menu");
             System.out.println("2. Place an Order");
+            System.out.println("3. View My Order Status / Confirm Pickup");
             System.out.println("0. Back to Restaurants");
             System.out.print("Enter your choice: ");
 
@@ -96,8 +97,11 @@ public class RestaurantMenu {
                 case "2":
                     placeOrder(scanner);
                     break;
+                case "3":
+                    viewMyOrderStatus(scanner);
+                    break;
                 default:
-                    System.out.println("Please enter 1, 2 or 0.");
+                    System.out.println("Please enter 1, 2, 3 or 0.");
                 }
             } catch (SQLException exception) {
                 System.out.println("Sorry, something went wrong: " + exception.getMessage());
@@ -113,7 +117,7 @@ public class RestaurantMenu {
             System.out.println("\n=== " + restaurant.getName() + " ===");
             System.out.println("1. View Menu");
             System.out.println("2. Place Order");
-            System.out.println("3. View Active Orders (Pending / Preparing)");
+            System.out.println("3. View Active Orders (Pending / Preparing / Ready for Pickup)");
             System.out.println("4. View Completed Orders");
             System.out.println("5. Update Order Status");
             System.out.println("6. View Inventory");
@@ -140,7 +144,7 @@ public class RestaurantMenu {
                     placeOrder(scanner);
                     break;
                 case "3":
-                    viewOrders("Active", Order.Status.PENDING, Order.Status.PREPARING);
+                    viewOrders("Active", Order.Status.PENDING, Order.Status.PREPARING, Order.Status.READY_FOR_PICKUP);
                     break;
                 case "4":
                     viewOrders("Completed", Order.Status.COMPLETED);
@@ -419,8 +423,49 @@ public class RestaurantMenu {
         }
     }
 
+    private void viewMyOrderStatus(Scanner scanner) throws SQLException {
+        System.out.print("Order number from your receipt (or press Enter to go back): ");
+        String input = readLine(scanner);
+        if (input == null || input.isEmpty()) {
+            return;
+        }
+        int orderId;
+        try {
+            orderId = Integer.parseInt(input);
+            if (orderId < 1) {
+                throw new NumberFormatException();
+            }
+        } catch (NumberFormatException exception) {
+            System.out.println("Please enter a positive whole-number order number.");
+            return;
+        }
+        Order.Status status = database.getOrderStatus(restaurant.getRestaurantId(), orderId);
+        if (status == null) {
+            System.out.println("No order #" + orderId + " at " + restaurant.getName()
+                    + ". Check the restaurant and order number on your receipt.");
+            return;
+        }
+        System.out.println("\n" + restaurant.getName() + " - Order #" + orderId);
+        System.out.println("Status: " + status);
+        if (status == Order.Status.READY_FOR_PICKUP) {
+            System.out.println("1. I Have Picked Up My Order");
+            System.out.println("0. Back (keep waiting for pickup)");
+            System.out.print("Enter your choice: ");
+            String choice = readLine(scanner);
+            if ("1".equals(choice)) {
+                if (database.markPickedUp(restaurant.getRestaurantId(), orderId)) {
+                    System.out.println("Pickup confirmed. Order #" + orderId + " is now Completed. Enjoy your meal!");
+                } else {
+                    System.out.println("The order status changed. Please check it again.");
+                }
+            } else if (choice != null && !choice.isEmpty() && !choice.equals("0")) {
+                System.out.println("Invalid choice. Pickup was not confirmed.");
+            }
+        }
+    }
+
     private void updateOrderStatus(Scanner scanner) {
-        viewOrders("Active", Order.Status.PENDING, Order.Status.PREPARING);
+        viewOrders("Active", Order.Status.PENDING, Order.Status.PREPARING, Order.Status.READY_FOR_PICKUP);
         System.out.print("\nOrder number to update (or press Enter to go back): ");
         String input = readLine(scanner);
         if (input == null || input.isEmpty()) {
@@ -435,6 +480,8 @@ public class RestaurantMenu {
         }
 
         Order.Status[] statuses = Order.Status.values();
+        System.out.println("Choose Ready for Pickup when cooking is finished.");
+        System.out.println("Choose Completed (Picked Up) only after the customer collects a ready order.");
         System.out.println("New status:");
         for (int i = 0; i < statuses.length; i++) {
             System.out.println((i + 1) + ". " + statuses[i]);
@@ -459,7 +506,7 @@ public class RestaurantMenu {
             if (database.updateStatus(restaurant.getRestaurantId(), orderId, statuses[statusChoice - 1])) {
                 System.out.println("Order #" + orderId + " is now " + statuses[statusChoice - 1] + ".");
             } else {
-                System.out.println("No order #" + orderId + " was found.");
+                System.out.println("Order not found or already completed. Only Ready for Pickup orders can be marked Completed.");
             }
         } catch (SQLException exception) {
             System.out.println("Could not update the order: " + exception.getMessage());
